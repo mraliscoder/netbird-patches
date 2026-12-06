@@ -1,23 +1,23 @@
 diff --git a/client/internal/acl/manager.go b/client/internal/acl/manager.go
-index 6c544b3..0b5be78 100644
+index 8655fba..24700c9 100644
 --- a/client/internal/acl/manager.go
 +++ b/client/internal/acl/manager.go
-@@ -155,12 +155,14 @@ func (d *DefaultManager) firewallConfigHash(networkMap *mgmProto.NetworkMap, dns
- 		RouteRules          []*mgmProto.RouteFirewallRule
+@@ -179,12 +179,14 @@ func (d *DefaultManager) firewallConfigHash(networkMap *mgmProto.NetworkMap, dns
+ 		RouteRules          []string
  		RouteRulesIsEmpty   bool
  		DNSRouteFeatureFlag bool
 +		RoutedSources       map[string][]string
  	}{
- 		PeerRules:           networkMap.GetFirewallRules(),
+ 		PeerRules:           peerRules,
  		PeerRulesIsEmpty:    networkMap.GetFirewallRulesIsEmpty(),
- 		RouteRules:          networkMap.GetRoutesFirewallRules(),
+ 		RouteRules:          routeRules,
  		RouteRulesIsEmpty:   networkMap.GetRoutesFirewallRulesIsEmpty(),
  		DNSRouteFeatureFlag: dnsRouteFeatureFlag,
 +		RoutedSources:       routedSourcesHashKey(routedSourcesByPeer(networkMap)),
- 	}, hashstructure.FormatV2, &hashstructure.HashOptions{
- 		ZeroNil:         true,
- 		IgnoreZeroValue: true,
-@@ -201,6 +203,7 @@ func (d *DefaultManager) applyPeerACLs(networkMap *mgmProto.NetworkMap) error {
+ 	}, hashstructure.FormatV2, nil)
+ }
+ 
+@@ -239,6 +241,7 @@ func (d *DefaultManager) applyPeerACLs(networkMap *mgmProto.NetworkMap) error {
  	if denyErr != nil {
  		return fmt.Errorf("decode deny rule sources: %w", denyErr)
  	}
@@ -146,14 +146,15 @@ index 0000000..190a7d4
 +}
 diff --git a/client/internal/acl/routed_sources_test.go b/client/internal/acl/routed_sources_test.go
 new file mode 100644
-index 0000000..08c965b
+index 0000000..6f8f3cd
 --- /dev/null
 +++ b/client/internal/acl/routed_sources_test.go
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,128 @@
 +package acl
 +
 +import (
 +	"net/netip"
++	"slices"
 +	"testing"
 +
 +	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
@@ -200,6 +201,50 @@ index 0000000..08c965b
 +
 +	if routed := routedSourcesByPeer(routedSourcesMap()); routed != nil {
 +		t.Errorf("expected no routed sources when disabled, got %v", routed)
++	}
++}
++
++func TestRoutedSourcesConfigHash(t *testing.T) {
++	manager := &DefaultManager{}
++	hash := func(networkMap *mgmProto.NetworkMap) uint64 {
++		t.Helper()
++		got, err := manager.firewallConfigHash(networkMap, false)
++		if err != nil {
++			t.Fatal(err)
++		}
++		return got
++	}
++
++	t.Setenv(envRoutedSources, "true")
++	networkMap := routedSourcesMap()
++	baseline := hash(networkMap)
++
++	// Management can reorder or repeat routes without changing access.
++	slices.Reverse(networkMap.Routes)
++	networkMap.Routes = append(networkMap.Routes, networkMap.Routes[len(networkMap.Routes)-1])
++	if got := hash(networkMap); got != baseline {
++		t.Fatal("equivalent routes changed the firewall configuration hash")
++	}
++
++	changed := routedSourcesMap()
++	changed.Routes = append(changed.Routes, &mgmProto.Route{Peer: "svpn", Network: "192.168.10.0/24"})
++	if got := hash(changed); got == baseline {
++		t.Fatal("new routed prefix did not invalidate the firewall configuration hash")
++	}
++
++	changed = routedSourcesMap()
++	changed.RemotePeers[0].AllowedIps = []string{"10.12.45.169/32"}
++	if got := hash(changed); got == baseline {
++		t.Fatal("new routing peer address did not invalidate the firewall configuration hash")
++	}
++
++	t.Setenv(envRoutedSources, "false")
++	disabled := hash(networkMap)
++	if disabled == baseline {
++		t.Fatal("disabling routed sources did not invalidate the firewall configuration hash")
++	}
++	if got := hash(changed); got != disabled {
++		t.Fatal("routing changes affected the hash while routed sources were disabled")
 +	}
 +}
 +
