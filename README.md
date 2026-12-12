@@ -56,3 +56,17 @@ sudo apt-mark unhold netbird
 publishes `<tag>-routedsrc` with binaries for amd64, arm64 and arm. If a patch
 stops applying or its tests fail the run fails; rebase the patch onto the new tag
 and push it.
+
+Build jobs upload binaries with
+[`SculkDev/upload-artifact-to-s3`](https://github.com/SculkDev/upload-artifact-to-s3)
+using the `S3_CONNECTION_STRING` Actions secret (`keyid:keysecret@s3.server/bucket`).
+Download links appear in the workflow run summary. The release job downloads
+those files from S3 and verifies their SHA-512 hashes before publishing them as
+GitHub release assets; intermediate binaries do not use GitHub Actions artifact
+storage.
+
+The bucket must allow downloads from the generated URLs. If downloads use a CDN
+or gateway, set the `S3_PUBLIC_BASE_URL` Actions variable to its bucket-root URL.
+Set `S3_REGION` if the provider needs a signing region other than `us-east-1`.
+Configure retention through the bucket's lifecycle rules; this workflow does not
+delete S3 objects or existing GitHub Actions artifacts.

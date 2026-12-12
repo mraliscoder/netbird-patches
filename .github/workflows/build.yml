@@ -62,6 +62,11 @@ jobs:
     needs: resolve
     if: needs.resolve.outputs.build == 'true'
     runs-on: ubuntu-latest
+    # Each matrix leg sets only its own output so the results can be combined.
+    outputs:
+      amd64: ${{ steps.export.outputs.amd64 }}
+      arm64: ${{ steps.export.outputs.arm64 }}
+      arm: ${{ steps.export.outputs.arm }}
     strategy:
       matrix:
         arch: [amd64, arm64, arm]
@@ -111,10 +116,21 @@ jobs:
             -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=${TAG#v}+${BUILD_META}" \
             -o "../../dist/netbird_linux_${GOARCH}" .
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload binary to S3
+        id: upload
+        uses: SculkDev/upload-artifact-to-s3@c479a8c68b76e180759212d5dada82b7e4c1ca8c
         with:
-          name: netbird_linux_${{ matrix.arch }}
           path: dist/netbird_linux_${{ matrix.arch }}
+          connection-string: ${{ secrets.S3_CONNECTION_STRING }}
+          public-base-url: ${{ vars.S3_PUBLIC_BASE_URL }}
+          region: ${{ vars.S3_REGION || 'us-east-1' }}
+
+      - name: Export artifact metadata
+        id: export
+        env:
+          ARCH: ${{ matrix.arch }}
+          ARTIFACTS: ${{ steps.upload.outputs.artifacts }}
+        run: echo "$ARCH=$ARTIFACTS" >> "$GITHUB_OUTPUT"
 
   publish:
     needs: [resolve, build]
@@ -122,10 +138,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
+      - name: Download binaries from S3
+        env:
+          ARTIFACTS: ${{ toJSON(needs.build.outputs) }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          artifacts = json.loads(os.environ["ARTIFACTS"])
+          dist = Path("dist")
+          dist.mkdir(exist_ok=True)
+          for arch in ("amd64", "arm64", "arm"):
+              entries = json.loads(artifacts[arch])
+              name = f"netbird_linux_{arch}"
+              if len(entries) != 1 or entries[0]["name"] != name:
+                  raise SystemExit(f"Unexpected S3 artifact metadata for {arch}")
+              artifact = entries[0]
+              target = dist / name
+              subprocess.run([
+                  "curl", "--fail", "--silent", "--show-error", "--location",
+                  "--retry", "3", "--output", str(target), artifact["url"],
+              ], check=True)
+              with target.open("rb") as binary:
+                  digest = hashlib.file_digest(binary, "sha512").hexdigest()
+              if digest != artifact["sha512"] or target.stat().st_size != artifact["size"]:
+                  raise SystemExit(f"S3 artifact verification failed for {name}")
+          PY
 
       - name: Publish the release
         env:
